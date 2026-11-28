@@ -128,6 +128,7 @@ ns.STACKING_DOTS = {
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, ns.refreshNames,
     ns.TRAP_DOTS, ns.FIRE_TRAPS, ns.DELAYED_DOTS, ns.AMPLIFY_USES, ns.CONFIRM_PROJECTILE_DOTS, ns.STACKING_DOTS }
 ns.locale.addNames(NAME_TABLES)
+ns.KNOWN_TICK_INTERVALS = KNOWN_TICK_INTERVALS
 
 local SCHOOL_MASKS = {
     Physical = 1, Holy = 2, Fire = 4, Nature = 8, Frost = 16, Shadow = 32, Arcane = 64,
@@ -1289,7 +1290,15 @@ function ns._onPetCast(spellID)
     if not stacking or stacking.class then return nil end
     local total, school, duration, statedInterval = parseDot(desc, 1)
     if not total then return nil end
-    local key = unitKey("pettarget") or unitKey("target")
+    -- If the pet has a target whose key cannot be read (secret GUID and no plate in instances),
+    -- skip rather than attributing the poison to the player's target (DoesItDie PR #55).
+    local okPet, petHasTarget = pcall(UnitExists, "pettarget")
+    local key
+    if okPet and not isSecret(petHasTarget) and petHasTarget == true then
+        key = unitKey("pettarget")
+    else
+        key = unitKey("target")
+    end
     if not key then
         trace(string.format("PET CAST %s (id %d): no target, not tracked", name, spellID))
         return nil
@@ -1304,9 +1313,11 @@ function ns._onPetCast(spellID)
     if ns.Learn then ns.Learn.Cast(dot, 0, name) end
     local learned = db.ticks[spellID]
     dot.unsure = not learned
-    trace(string.format("PET CAST %s (id %d)%s: %d dmg over %ss, school %d, tick every %ss, per-tick %s",
-        name, spellID, dot.stacks and (" stack " .. dot.stacks) or "", total, duration, dot.school, dot.interval,
-        learned and ("learned " .. learned) or "from description"))
+    if not previous or (previous.stacks or 1) < (dot.stacks or 1) then
+        trace(string.format("PET CAST %s (id %d)%s: %d dmg over %ss, school %d, tick every %ss, per-tick %s",
+            name, spellID, dot.stacks and (" stack " .. dot.stacks) or "", total, duration, dot.school, dot.interval,
+            learned and ("learned " .. learned) or "from description"))
+    end
     return key
 end
 
@@ -2615,11 +2626,19 @@ function ns._applyMarkerDirection(reverse)
 end
 
 local function applyAppearance()
-    local parts = {}
-    for i, key in ipairs(APPEARANCE_KEYS) do parts[i] = tostring(db[key]) end
+    local daylightTint = false
+    if not previewHost and healthBar and BIT.Plate and BIT.Plate.DaylightDotDisplay then
+        daylightTint = select(1, BIT.Plate.DaylightDotDisplay("unit", "target", healthBar))
+    end
+    ns._daylightTint = daylightTint
+    local parts = ns._appParts
+    if not parts then parts = {}; ns._appParts = parts end
+    local n = #APPEARANCE_KEYS
+    for i = 1, n do parts[i] = tostring(db[APPEARANCE_KEYS[i]]) end
     local reverse = ns._markerReversed()
-    parts[#parts + 1] = tostring(reverse)
-    local signature = table.concat(parts, "|")
+    parts[n + 1] = tostring(reverse)
+    parts[n + 2] = tostring(daylightTint)
+    local signature = table.concat(parts, "|", 1, n + 2)
     if signature == appliedSignature then return end
     appliedSignature = signature
     ns._applyMarkerDirection(reverse)
@@ -2747,7 +2766,7 @@ local function applyAppearance()
         shine:Hide()
     end
 
-    local markersOn = db.showMarkers and db.targetMarkers ~= false
+    local markersOn = db.showMarkers and db.targetMarkers ~= false and not daylightTint
     fillLayer:SetShown(markersOn)
     clipLayer:SetShown(markersOn)
     outlineLayer:SetShown(markersOn)
@@ -2810,17 +2829,21 @@ local function approach(shown, target, elapsed)
 end
 
 local function animateMarker(elapsed)
-    if not remainingBar:IsShown() then return end
+    if not remainingBar:IsShown() then return false end
+    local moved = false
     if markerShownValue ~= markerValue then
         markerShownValue = approach(markerShownValue, markerValue, elapsed)
         remainingBar:SetValue(markerShownValue)
+        moved = true
     end
     for _, segment in ipairs(segments) do
         if segment.shown ~= segment.target then
             segment.shown = approach(segment.shown, segment.target, elapsed)
             segment.bar:SetValue(segment.shown)
+            moved = true
         end
     end
+    return moved
 end
 
 -- Shows and colors one segment per entry ({ name, school, damage }), or hides them all when entries is nil.
@@ -2864,7 +2887,7 @@ local function breakdownText(entries)
 end
 
 local function playFlash()
-    if db.flashOnApply and db.showMarkers and db.targetMarkers ~= false and remainingBar:IsShown() then
+    if db.flashOnApply and db.showMarkers and db.targetMarkers ~= false and not ns._daylightTint and remainingBar:IsShown() then
         flashAnim:Stop()
         flashAnim:Play()
         if db.showSpark then
@@ -3051,6 +3074,9 @@ local function updateLayering(now)
                 capped and "over 300 (stopped there)" or tostring(visited),
                 regionName(targetHost or healthBar), ms or -1))
         end
+        if ok and strata and BIT.Frames and BIT.Frames.BlizzardFloor then
+            strata, level = BIT.Frames.BlizzardFloor(targetHost or healthBar, strata, level)
+        end
         if ok and sawSecret then
             -- Secret strata/levels in Forever cannot be compared (DoesItDie PR #56): add a safe margin above them.
             if (STRATA_RANK[strata] or 0) < STRATA_RANK.HIGH then strata = "HIGH" end
@@ -3095,8 +3121,8 @@ local function hideAll()
 end
 
 -- The label lives on the marker bar, so the bar stays up if either is wanted.
-local function showMarkers()
-    if (db.showMarkers and db.targetMarkers ~= false) or db.showLabel then
+local function showMarkers(daylightTint)
+    if (db.showMarkers and db.targetMarkers ~= false and not daylightTint) or db.showLabel then
         remainingBar:Show()
     else
         hideMarkers()
@@ -3257,6 +3283,10 @@ local function refresh()
     end
 
     if not UnitExists("target") or targetIsDead() or (not targetHost and not healthBar) then return hideAll() end
+    if BIT.Frames and BIT.Frames.CoveredByWorldMap
+        and BIT.Frames.CoveredByWorldMap(targetHost or healthBar, lastStrata) then
+        return hideAll()
+    end
     local damage, count, breakdown = targetRemainingDamage()
     if damage ~= lastTracedDamage then
         lastTracedDamage = damage
@@ -3284,11 +3314,20 @@ local function refresh()
         return hideAll()
     end
 
+    local prevStrata = lastStrata
     updateLayering(now)
-    skullWindow:SetShown(db.showSkull and not ns.shielded("target", breakdown))
+    if lastStrata ~= prevStrata and BIT.Frames and BIT.Frames.CoveredByWorldMap
+        and BIT.Frames.CoveredByWorldMap(targetHost or healthBar, lastStrata) then
+        return hideAll()
+    end
+    local daylightTint, daylightSkull = false, false
+    if not previewHost and healthBar and BIT.Plate and BIT.Plate.DaylightDotDisplay then
+        daylightTint, daylightSkull = BIT.Plate.DaylightDotDisplay("unit", "target", healthBar)
+    end
+    skullWindow:SetShown(db.showSkull and not daylightSkull and not ns.shielded("target", breakdown))
     if healthBar then
         label:SetText(perDot and breakdownText(breakdown) or string.format(BIT.L("DoTs: %d"), damage))
-        showMarkers()
+        showMarkers(daylightTint)
     else
         hideMarkers()
     end
@@ -3442,7 +3481,7 @@ ns.textureDir = TEXTURE_DIR
 -- Plain display amounts only; native poison uses them as its starting point on the HP scale.
 function ns.nativePoisonBase(unit, parent, bar)
     if unit == "target" then
-        return not previewHost and healthBar == bar and remainingBar:IsShown() and markerShownValue or 0
+        return not previewHost and healthBar == bar and remainingBar:IsShown() and not ns._daylightTint and markerShownValue or 0
     end
     return ns.nameplateDamageBase and ns.nameplateDamageBase(parent, bar) or 0
 end
@@ -3751,6 +3790,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
             return
         end
         ns.ensureDB()
+        if ns.offerDaylightCompatibility then ns.offerDaylightCompatibility() end
         trace("===== session start =====")
         if (ns.Retail or ns.RogueNative) and (ns.Retail or ns.RogueNative).StartRogueAuras then (ns.Retail or ns.RogueNative).StartRogueAuras() end
         if ns.RogueEffects then ns.RogueEffects.Start(unitKey) end
@@ -3880,8 +3920,12 @@ end)
 
 local sinceUpdate = 0
 frame:SetScript("OnUpdate", function(self, elapsed)
-    if db then animateMarker(elapsed) end
-    if db and (ns.Retail or ns.RogueNative) and (ns.Retail or ns.RogueNative).UpdatePoisonOffset then (ns.Retail or ns.RogueNative).UpdatePoisonOffset(TargetFrame) end
+    if db then
+        if animateMarker(elapsed) then
+            local rn = ns.Retail or ns.RogueNative
+            if rn and rn.UpdatePoisonOffset then rn.UpdatePoisonOffset(TargetFrame) end
+        end
+    end
     sinceUpdate = sinceUpdate + elapsed
     if sinceUpdate < UPDATE_INTERVAL or not db then return end
     sinceUpdate = 0
