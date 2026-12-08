@@ -7,9 +7,10 @@
 -- percent your talents add to one spell's direct part or periodic part, read from the ranks the talent tree reports.
 -- Retail gets 0 (its descriptions already hold the talents), so nothing is counted twice.
 --
---   BIT.TalentMods.Percent(spellID, school, part, isHeal) -> fraction (0.1 = +10%), notes
+--   BIT.TalentMods.Percent(spellID, school, part, isHeal, skipSchool) -> fraction (0.1 = +10%), notes
 --     part: "d" the direct damage or healing, "o" the damage or healing over time.
 --     school: "fire", "shadow"..., for a damage spell; the school talents ("Moonfury") only reach damage.
+--     skipSchool: true when character-sheet weapon damage already holds school-wide modifiers (e.g. Naturalist).
 --   BIT.TalentMods.Invalidate() drops the cached answers (the talents changed).
 --   BIT.TalentMods.RankProvider(talentSpellID, name) -> rank or nil: set by CastPrediction's tree reader.
 
@@ -21,11 +22,7 @@ BIT.TalentMods = TM
 
 local SCHOOL_BIT = { physical = 1, holy = 2, fire = 4, nature = 8, frost = 16, shadow = 32, arcane = 64 }
 
-local function isSecret(v)
-  if type(issecretvalue) ~= "function" then return false end
-  local ok, r = pcall(issecretvalue, v)
-  return ok and r == true
-end
+local isSecret = BIT.IsSecret
 
 local function isRetail()
   if type(GetBuildInfo) ~= "function" then return false end
@@ -107,9 +104,10 @@ local function activeTalents()
   return list
 end
 
-function TM.Percent(spellID, school, part, isHeal)
+function TM.Percent(spellID, school, part, isHeal, skipSchool)
   if isRetail() then return 0 end
   local key = tostring(spellID) .. "|" .. tostring(school) .. "|" .. tostring(part) .. "|" .. tostring(isHeal)
+    .. (skipSchool and "|ns" or "")
   local hit = answers[key]
   if hit then return hit[1], hit[2] end
   local total, notes = 0, {}
@@ -118,7 +116,7 @@ function TM.Percent(spellID, school, part, isHeal)
     for _, mod in ipairs(talent.mods) do
       local applies = false
       if mod.k == "s" then
-        applies = not isHeal and type(school) == "string" and maskHas(mod.m, school)
+        applies = not skipSchool and not isHeal and type(school) == "string" and maskHas(mod.m, school)
       elseif mod.k == part or mod.k == "b" then
         applies = type(spellID) == "number" and idSet(mod.ids)[spellID] or false
       end

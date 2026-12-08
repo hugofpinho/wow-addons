@@ -92,7 +92,7 @@ end
 local row -- the frame holding the dots
 local dots = {}
 
-local function isSecret(v) return type(issecretvalue) == "function" and issecretvalue(v) or false end
+local isSecret = BIT.IsSecret
 
 local function ask(fn, ...)
   if type(fn) ~= "function" then return nil end
@@ -102,11 +102,7 @@ local function ask(fn, ...)
 end
 
 -- A plain answer, or nil for none or a secret.
-local function plain(fn, ...)
-  local v = ask(fn, ...)
-  if isSecret(v) then return nil end
-  return v
-end
+local plain = BIT.SafeCall
 
 local function targetPlate()
   local plate = plain(C_NamePlate and C_NamePlate.GetNamePlateForUnit, "target")
@@ -217,7 +213,8 @@ function Addon.RefreshDots()
   if not plate then return hide() end
   local healthBar = healthBarOf(plate)
   if not healthBar then return hide() end
-  row:SetParent(plate)
+  local host = (BIT.Plate and BIT.Plate.WidgetHost and BIT.Plate.WidgetHost(plate)) or plate
+  row:SetParent(host)
   row:ClearAllPoints()
   local dotOffset = tonumber(Addon.db.dotOffset) or -52
   if dotOffset ~= dotOffset then dotOffset = -52 end

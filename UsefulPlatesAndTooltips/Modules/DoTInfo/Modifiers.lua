@@ -17,11 +17,7 @@ local MELEE_ONLY_AVOIDS = { DODGE = true, PARRY = true, DEFLECT = true }
 
 local wipe = wipe or function(t) for k in pairs(t) do t[k] = nil end return t end
 
-local function isSecret(v)
-    if type(issecretvalue) ~= "function" then return false end
-    local ok, r = pcall(issecretvalue, v)
-    return ok and r == true
-end
+local isSecret = BIT.IsSecret
 
 local function trace(msg)
     if ns.trace then ns.trace(msg) end
@@ -126,7 +122,7 @@ end
 
 local HEMORRHAGE_AFFECTS = { ["Garrote"] = true, ["Rupture"] = true }
 local DAMAGE_AMPLIFIERS = {
-    ["Hemorrhage"] = { bonus = 0.15, duration = 15, affects = HEMORRHAGE_AFFECTS, class = "ROGUE" },
+    ["Hemorrhage"] = { bonus = 0.40, duration = 15, affects = HEMORRHAGE_AFFECTS, class = "ROGUE" },
     -- Forever's Curse of the Elements raises all Magic damage taken; bonusByID covers non-English clients.
     ["Curse of the Elements"] = {
         bonus = 0.04, duration = 300, magic = true, slot = "Curse", class = "WARLOCK", school = 32,
@@ -182,6 +178,16 @@ end
 
 function Amps.Has(key)
     return key ~= nil and ampsByTarget[key] ~= nil
+end
+
+function Amps.HasActive(now)
+    if lastAmpCast and now - lastAmpCast.at < 2 then return true end
+    for _, amps in pairs(ampsByTarget) do
+        for _, amp in pairs(amps) do
+            if not amp.forgotten and amp.expiresAt > now then return true end
+        end
+    end
+    return false
 end
 
 function Amps.Factor(dot, when)

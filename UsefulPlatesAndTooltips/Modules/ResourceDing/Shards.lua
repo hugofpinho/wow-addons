@@ -119,14 +119,9 @@ function Addon.ShardStep(size)
   return math.max(size, size + math.floor(size / 10))
 end
 
-local function isSecret(v) return type(issecretvalue) == "function" and issecretvalue(v) or false end
+local isSecret = BIT.IsSecret
 
-local function plain(fn, ...)
-  if type(fn) ~= "function" then return nil end
-  local ok, v = pcall(fn, ...)
-  if not ok or isSecret(v) then return nil end
-  return v
-end
+local plain = BIT.SafeCall
 
 local function forWarlock()
   local _, class = UnitClass("player")
@@ -216,7 +211,8 @@ function Addon.RefreshShards()
   more:ClearAllPoints()
   more:SetPoint("LEFT", row, "LEFT", span + 4, 0)
   row:SetSize(span, size)
-  row:SetParent(plate)
+  local host = (BIT.Plate and BIT.Plate.WidgetHost and BIT.Plate.WidgetHost(plate)) or plate
+  row:SetParent(host)
   row:ClearAllPoints()
   local shardOffset = tonumber(Addon.db.shardOffset) or -52
   if shardOffset ~= shardOffset then shardOffset = -52 end

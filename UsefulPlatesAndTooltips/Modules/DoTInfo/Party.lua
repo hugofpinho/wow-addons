@@ -50,11 +50,7 @@ local aliases = {}
 local targetChangedAt = {}
 local stats = { sent = 0, received = 0, refused = 0, lastRefusal = nil }
 
-local function isSecret(v)
-    if type(issecretvalue) ~= "function" then return false end
-    local ok, r = pcall(issecretvalue, v)
-    return ok and r == true
-end
+local isSecret = BIT.IsSecret
 
 local function call(fn, ...)
     if type(fn) ~= "function" then return nil end
@@ -495,6 +491,7 @@ local function onMessage(prefix, text, chan, sender)
         trace(string.format("PARTY recv target from %s: %s", who, payload.guid))
     else
         store(who, payload.guid, payload.dots, now)
+        if ns.wake and next(payload.dots) then ns.wake() end
         trace(string.format("PARTY recv from %s: %s", who, text))
     end
 end

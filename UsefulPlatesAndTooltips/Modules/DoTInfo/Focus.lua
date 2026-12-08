@@ -18,11 +18,7 @@ local UPDATE_INTERVAL = 0.2
 local LAYER_CHECK_INTERVAL = 1
 local MAX_LEVEL = 10000
 
-local function isSecret(v)
-    if type(issecretvalue) ~= "function" then return false end
-    local ok, r = pcall(issecretvalue, v)
-    return ok and r or false
-end
+local isSecret = BIT.IsSecret
 
 local host = CreateFrame("Frame", nil, UIParent)
 host:SetAllPoints(UIParent)
@@ -53,7 +49,7 @@ end
 
 -- Highest strata/level anywhere in the focus frame: the bar's own level isn't enough, since Blizzard's focus frame
 -- (like the target frame) has art layered far above its health bar, and can re-layer it any time.
-local STRATA_RANK = {
+local STRATA_RANK = (BIT.Frames and BIT.Frames.STRATA_RANK) or {
     BACKGROUND = 1, LOW = 2, MEDIUM = 3, HIGH = 4, DIALOG = 5, FULLSCREEN = 6, FULLSCREEN_DIALOG = 7, TOOLTIP = 8,
 }
 local layerCheckedAt, layerBar, topStrata, topLevel, slowLayerLogged = -math.huge, nil, nil, nil, false
@@ -146,15 +142,17 @@ local function updateLayering(w, bar, now)
     end
     if not topStrata then return end
     -- The nameplates' own placement (keepAbove) runs on every draw and only rewrites what it placed when the bar's
-    -- level changed; follow it, so this runs again whenever it did.
-    local signature = tostring(w.barLevel) .. "|" .. tostring(w.barStrata) .. "|" .. topStrata .. "|" .. topLevel
-    if w.focusLayer == signature then return end
-    w.focusLayer = signature
+    -- level changed; follow it, so this runs again whenever it did. Compare fields directly (no per-tick strings).
+    if w.focusBarLevel == w.barLevel and w.focusBarStrata == w.barStrata
+        and w.focusTopStrata == topStrata and w.focusTopLevel == topLevel then return end
+    w.focusBarLevel, w.focusBarStrata, w.focusTopStrata, w.focusTopLevel = w.barLevel, w.barStrata, topStrata, topLevel
     w.marker:SetFrameStrata(topStrata)
+    if w.clip then w.clip:SetFrameStrata(topStrata) end
     w.iconWindow:SetFrameStrata(topStrata)
-    w.marker:SetFrameLevel(math.min(topLevel + 1, MAX_LEVEL - 3))
-    w.iconWindow:SetFrameLevel(math.min(topLevel + 2, MAX_LEVEL - 2))
-    w.iconBar:SetFrameLevel(math.min(topLevel + 3, MAX_LEVEL - 1))
+    w.marker:SetFrameLevel(math.min(topLevel + 1, MAX_LEVEL - 4))
+    if w.clip then w.clip:SetFrameLevel(math.min(topLevel + 2, MAX_LEVEL - 3)) end
+    w.iconWindow:SetFrameLevel(math.min(topLevel + 3, MAX_LEVEL - 2))
+    w.iconBar:SetFrameLevel(math.min(topLevel + 4, MAX_LEVEL - 1))
 end
 
 -- The marker can only be moved onto the focus bar out of combat, and a marker that stays on the screen is never drawn on
@@ -220,4 +218,5 @@ driver:SetScript("OnUpdate", function(self, elapsed)
         end
     end
 end)
+if ns.addDriver then ns.addDriver(driver) end
 if BIT.Perf then BIT.Perf.Watch(driver, "OnUpdate", "DoTInfo.focus") end

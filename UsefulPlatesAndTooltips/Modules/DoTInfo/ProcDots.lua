@@ -72,11 +72,7 @@ local castLog = {}   -- the spell ids of your last damaging casts, oldest first 
 P.nativeTraps, P.nativeDelayed = false, false
 P.sizes = {}         -- ["trap" | "delayed"] = { total, duration, interval } of the last such cast
 
-local function isSecret(v)
-    if type(issecretvalue) ~= "function" then return false end
-    local ok, r = pcall(issecretvalue, v)
-    return ok and r or false
-end
+local isSecret = BIT.IsSecret
 
 local function I() return ns.Internals end
 
@@ -405,6 +401,12 @@ function P.TrapPreviewFor(key)
     if not trapPreview then return nil end
     if expireTrapPreview(GetTime()) then return nil end
     return trapPreview.key == key and trapPreview.dot or nil
+end
+
+function P.HasActive(now)
+    if armed and now < (armed.expiresAt or 0) + (armed.interval or 0) + TRAP_MATCH_WINDOW then return true end
+    if trapPreview and trapPreview.dot and now < (trapPreview.dot.expiresAt or 0) then return true end
+    return false
 end
 
 -- Single-tick hidden-amount trap/Grasp spring (DoesItDie PR #38 + 192a6ac): in Forever combat UNIT_COMBAT amounts
