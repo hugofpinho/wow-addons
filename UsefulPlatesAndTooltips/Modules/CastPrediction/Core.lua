@@ -97,7 +97,7 @@ local DEFAULTS = {
     killIconOffsetY = 0,
     -- The label
     showLabel = true,
-    labelMode = "amount",  -- amount | range | percent
+    labelMode = "amount",  -- amount | range | percent | percost
     labelPosition = "center",
     labelSize = 10,
     labelColor = "white",
@@ -1708,8 +1708,13 @@ local function applyAppearance(state)
     label:SetShown(settings.showLabel)
 end
 
--- The label of a cast: "Frostbolt 430", "Frostbolt 410-450" or "Frostbolt 24%" of the target's
--- maximum health. maxHealth may be secret in combat; then the percent mode falls back to damage.
+-- The label of a cast: "Frostbolt 430", "Frostbolt 410-450", "Frostbolt 24%" of the target's
+-- maximum health, or "Frostbolt 4.3/mana" (damage per point of the spell's resource cost, higher is
+-- better). maxHealth may be secret in combat; then the percent mode falls back to damage.
+function ns.SpellCost(spellID)
+    if type(BIT.SpellCost) == "function" then return BIT.SpellCost(spellID) end
+end
+
 local function labelText(state, maxHealth)
     local name = state.name or "Cast"
     local value = math.floor((state.value or 0) + 0.5)
@@ -1720,6 +1725,15 @@ local function labelText(state, maxHealth)
         local readable = number(maxHealth)
         if readable and readable > 0 then
             return string.format("%s %.0f%%", name, math.min(999, (state.value or 0) / readable * 100))
+        end
+    end
+    if settings.labelMode == "percost" then
+        local cost, powerType = number(state.cost), state.costType
+        if not cost then cost, powerType = ns.SpellCost(state.spellID) end
+        if cost and cost > 0 then
+            local rate = (state.value or 0) / cost
+            local text = rate >= 10 and string.format("%.0f", rate) or string.format("%.1f", rate)
+            return string.format("%s %s/%s", name, text, BIT.PowerWord(powerType))
         end
     end
     return string.format("%s %d", name, value)
@@ -2071,7 +2085,7 @@ local widgetsByPlate = {}
 
 local function createPlateWidgets(plate, healthBar)
     local host = BIT.Plate.WidgetHost(plate)
-    local w = { healthBar = healthBar, host = host, signature = nil, displayDamage = 0 }
+    local w = { plate = plate, healthBar = healthBar, host = host, signature = nil, displayDamage = 0 }
     w.clip = CreateFrame("Frame", nil, host)
     w.clip:SetClipsChildren(true)
     w.marker = CreateFrame("StatusBar", nil, w.clip)
@@ -2297,15 +2311,26 @@ local function refreshPlates(now, unit)
             local forbidden = read(plate.IsForbidden, plate)
             if not forbidden then
                 seenPlates[plate] = true
-                local healthBar = BIT.Plate and BIT.Plate.HealthBar and BIT.Plate.HealthBar(plate)
+                local healthBar = BIT.Plate and BIT.Plate.HealthBar and BIT.Plate.HealthBar(plate, unit)
+                local dotLethal = (BIT.Plate and type(BIT.Plate.DotKillDamage) == "function")
+                    and BIT.Plate.DotKillDamage(unit, true) or 0
+                local state = {
+                    school = cast.view.school, channel = cast.channel, preview = cast.preview,
+                    spellID = cast.spellID, min = cast.prediction.min, dotLethal = dotLethal,
+                }
                 if healthBar then
-                    local w = widgetsFor(plate, healthBar)
-                    local dotLethal = (BIT.Plate and type(BIT.Plate.DotKillDamage) == "function")
-                        and BIT.Plate.DotKillDamage(unit, true) or 0
-                    drawPlate(w, cast.prediction.value, UnitHealthMax(unit), UnitHealth(unit), {
-                        school = cast.view.school, channel = cast.channel, preview = cast.preview,
-                        spellID = cast.spellID, min = cast.prediction.min, dotLethal = dotLethal,
-                    })
+                    drawPlate(widgetsFor(plate, healthBar), cast.prediction.value, UnitHealthMax(unit),
+                        UnitHealth(unit), state)
+                end
+                -- Platynator's fixed target display (DoesItDie 6101b81): the same cast marker and kill icon there too.
+                if BIT.Plate and BIT.Plate.TargetDisplayBar then
+                    local targetHost = BIT.Plate.TargetDisplayHost and BIT.Plate.TargetDisplayHost()
+                    local displayBar = targetHost and BIT.Plate.TargetDisplayBar(plate)
+                    if displayBar then
+                        seenPlates[targetHost] = true
+                        drawPlate(widgetsFor(targetHost, displayBar), cast.prediction.value, UnitHealthMax(unit),
+                            UnitHealth(unit), state)
+                    end
                 end
             end
         end

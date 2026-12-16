@@ -41,7 +41,7 @@ local DEFAULTS = {
     showFood = true,    -- the health the food you are eating still has to give, as one more heal over time on your frame
     showDrink = true,   -- the mana the drink you are drinking still has to give, on your mana bar
     heightPercent = 100, -- full interior height by default (matches DoTInfo / CastPrediction / Blizzard native)
-    showText = false,   -- a small number at the segment's right end ("~120")
+    showText = true,   -- a small number at the segment's right end ("~120")
     debug = false,
 }
 
@@ -632,23 +632,32 @@ local function nameplateBars()
                 end
             end
         end
-        return out
-    end
-    if type(C_NamePlate.GetNamePlates) ~= "function" then return out end
-    local ok, plates = pcall(C_NamePlate.GetNamePlates)
-    if not ok or type(plates) ~= "table" then return out end
-    for _, plate in ipairs(plates) do
-        if usableBar(plate) and not seenPlates[plate] then
-            seenPlates[plate] = true
-            local uf = plate.UnitFrame
-            local unit = (type(uf) == "table" and (uf.unit or uf.displayedUnit)) or plate.namePlateUnitToken
-            if not isSecret(unit) and type(unit) == "string" and unit ~= "" then
-                local bar = nameplateHealthBar(plate)
-                if bar and not seenBars[bar] then
-                    seenBars[bar] = true
-                    out[#out + 1] = { unit = unit, bar = bar, plate = plate }
+    elseif type(C_NamePlate.GetNamePlates) == "function" then
+        local ok, plates = pcall(C_NamePlate.GetNamePlates)
+        if ok and type(plates) == "table" then
+            for _, plate in ipairs(plates) do
+                if usableBar(plate) and not seenPlates[plate] then
+                    seenPlates[plate] = true
+                    local uf = plate.UnitFrame
+                    local unit = (type(uf) == "table" and (uf.unit or uf.displayedUnit)) or plate.namePlateUnitToken
+                    if not isSecret(unit) and type(unit) == "string" and unit ~= "" then
+                        local bar = nameplateHealthBar(plate)
+                        if bar and not seenBars[bar] then
+                            seenBars[bar] = true
+                            out[#out + 1] = { unit = unit, bar = bar, plate = plate }
+                        end
+                    end
                 end
             end
+        end
+    end
+    -- Platynator's fixed target display (DoesItDie 6101b81): incoming heals and HoTs on its bar too.
+    if BIT.Plate and type(BIT.Plate.TargetDisplayBar) == "function" then
+        local bar = BIT.Plate.TargetDisplayBar()
+        local host = type(BIT.Plate.TargetDisplayHost) == "function" and BIT.Plate.TargetDisplayHost() or nil
+        if type(bar) == "table" and host and not seenBars[bar] then
+            seenBars[bar] = true
+            out[#out + 1] = { unit = "target", bar = bar, plate = host }
         end
     end
     return out
@@ -775,6 +784,11 @@ local function migrateSettings(s)
     if s.heightDefaultVersion ~= 1 then
         if s.heightPercent == 45 then s.heightPercent = 100 end
         s.heightDefaultVersion = 1
+    end
+    -- The incoming-heal number is on by default; saved values from when it was off follow once.
+    if s.textDefaultVersion ~= 1 then
+        s.showText = true
+        s.textDefaultVersion = 1
     end
 end
 

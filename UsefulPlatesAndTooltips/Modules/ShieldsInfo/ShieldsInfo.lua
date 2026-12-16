@@ -694,6 +694,11 @@ local function nameplateBars()
       end
     end
   end
+  -- Platynator's fixed target display (DoesItDie 6101b81): the absorb overlay on its bar too.
+  if BIT.Plate and type(BIT.Plate.TargetDisplayBar) == "function" then
+    local bar = BIT.Plate.TargetDisplayBar()
+    if usableBar(bar) then out[#out + 1] = { unit = "target", bar = bar } end
+  end
   return out
 end
 
@@ -874,6 +879,12 @@ local function prepareShieldSettings()
     if settings.showNumber == false then settings.showNumber = true end
     if settings.numberPosition == "right" then settings.numberPosition = "left" end
     settings.defaultsRev = 1
+  end
+  -- Absorbs show on raid frames by default; the legacy group switch above wrote its old off value into raid for
+  -- profiles that predated the separate raid switch, so a saved false from that era follows the default once.
+  if (settings.defaultsRev or 0) < 2 then
+    if settings.raid == false then settings.raid = true end
+    settings.defaultsRev = 2
   end
   M.settings = settings
 end

@@ -164,6 +164,74 @@ local function settingsChanged(applied, tbl, keys, extra1, extra2)
   return { values = values, extra1 = extra1, extra2 = extra2 }
 end
 
+-- The resource word for a power type: localized through L's POWER_* fields when L is given, English otherwise.
+function BIT.PowerWord(powerType, L)
+  local key = powerType == 1 and "POWER_RAGE" or powerType == 2 and "POWER_FOCUS"
+    or powerType == 3 and "POWER_ENERGY" or "POWER_MANA"
+  if L and type(L[key]) == "string" then return L[key] end
+  if powerType == 1 then return "rage" elseif powerType == 2 then return "focus"
+  elseif powerType == 3 then return "energy" else return "mana" end
+end
+
+-- The spell's own resource costs as the client states them, or nil when the spell id is not a number, the
+-- client cannot say, or the values are hidden. One reader behind BIT.SpellCost (the player's current
+-- resource) and BIT.SpellCostOfType (one named resource: the casting bar's mana segment, an execute's
+-- rage or energy).
+local function readCosts(spellID)
+  if isSecret(spellID) or type(spellID) ~= "number" then return nil end
+  local get = (C_Spell and type(C_Spell.GetSpellPowerCost) == "function" and C_Spell.GetSpellPowerCost)
+    or (type(GetSpellPowerCost) == "function" and GetSpellPowerCost) or nil
+  if type(get) ~= "function" then return nil end
+  local ok, costs = pcall(get, spellID)
+  if not ok or isSecret(costs) or type(costs) ~= "table" then return nil end
+  return costs
+end
+
+local function readableCost(entry)
+  if type(entry) ~= "table" or isSecret(entry) then return nil end
+  local cost, pType = entry.cost, entry.type
+  if isSecret(cost) or isSecret(pType) or type(cost) ~= "number" or cost < 0 or cost >= math.huge
+    or type(pType) ~= "number" then return nil end
+  return cost, pType
+end
+
+-- The spell's own resource cost as the client states it for the player: the cost in the player's current
+-- resource (mana, rage, focus or energy) when the client lists one, else the first positive cost. Returns
+-- amount, powerType (Enum.PowerType number: 0 mana, 1 rage, 2 focus, 3 energy), or nil when the spell is
+-- free, the client cannot say, or the values are hidden. Shared by SpellDamageInfo's per-cost buttons and
+-- tooltip efficiency line and CastPrediction's per-cost label.
+local function spellCost(spellID)
+  local costs = readCosts(spellID)
+  if not costs then return nil end
+  local want
+  if type(UnitPowerType) == "function" then
+    local okP, pType = pcall(UnitPowerType, "player")
+    if okP and not isSecret(pType) and type(pType) == "number" then want = pType end
+  end
+  local fallbackCost, fallbackType
+  for _, entry in ipairs(costs) do
+    local cost, pType = readableCost(entry)
+    if cost and cost > 0 then
+      if want == nil or pType == want then return cost, pType end
+      if not fallbackCost then fallbackCost, fallbackType = cost, pType end
+    end
+  end
+  return fallbackCost, fallbackType
+end
+
+-- The spell's cost in one named resource (Enum.PowerType number), or nil when the client lists none for it.
+-- A zero cost is returned as 0: the caller decides whether a free cast counts.
+local function spellCostOfType(spellID, powerType)
+  if type(powerType) ~= "number" then return nil end
+  local costs = readCosts(spellID)
+  if not costs then return nil end
+  for _, entry in ipairs(costs) do
+    local cost, pType = readableCost(entry)
+    if cost and pType == powerType then return cost, pType end
+  end
+  return nil
+end
+
 BIT.IsSecret = isSecret
 BIT.SafeCall = safeCall
 BIT.SafeMethod = safeMethod
@@ -172,6 +240,8 @@ BIT.Clamp = clamp
 BIT.Trim = trim
 BIT.DeepCopy = deepCopy
 BIT.SettingsChanged = settingsChanged
+BIT.SpellCost = spellCost
+BIT.SpellCostOfType = spellCostOfType
 
 local function characterKey()
   if type(UnitName) ~= "function" then return nil end

@@ -91,12 +91,51 @@ end
 
 local function cfg() return settings or DEFAULTS end
 
+-- Moves an old switch key to its new key, keeping the new key's value when it already has one.
+local function moveKey(tbl, old, new)
+  if type(tbl) == "table" and tbl[old] ~= nil then
+    if tbl[new] == nil then tbl[new] = tbl[old] end
+    tbl[old] = nil
+  end
+end
+
+-- A spell the LETHAL table does not list is keyed by its spell id ("~19434"), the same on every client
+-- language: the switches used to be keyed by the client's spell name, so a player who changed the game
+-- language got a second list of "other spells" whose old switches did nothing. Old name keys are moved
+-- onto ids as soon as the client can resolve the name; the ones from another language are dropped from
+-- the discovered list (lethalOther) and only kept as switches when they cannot be resolved.
+local function migrateKeyTable(tbl, get, dropUnresolved)
+  if type(tbl) ~= "table" then return end
+  local moves = {}
+  for k in pairs(tbl) do
+    if type(k) == "string" and k:sub(1, 1) == "~" and not k:match("^~%d+$") then
+      local ok, id = pcall(get, k:sub(2))
+      if ok and not isSecret(id) and type(id) == "number" and id > 0 then
+        moves[#moves + 1] = { k, "~" .. tostring(id) }
+      elseif dropUnresolved then
+        moves[#moves + 1] = { k }
+      end
+    end
+  end
+  for _, m in ipairs(moves) do
+    if m[2] then moveKey(tbl, m[1], m[2]) else tbl[m[1]] = nil end
+  end
+end
+
+local function migrateLethalKeys()
+  local get = type(C_Spell) == "table" and C_Spell.GetSpellIDForSpellIdentifier
+  if type(get) ~= "function" then return end
+  migrateKeyTable(settings.lethalOther, get, true)
+  migrateKeyTable(settings.lethalOff, get, false)
+end
+
 -- BIT.Settings hands a table default over as it is; these two belong to the saved settings alone.
 local function prepareSettings()
   settings = BIT.Settings("TriggerGlow", DEFAULTS)
   for _, key in ipairs({ "spells", "log", "lethalOff", "lethalOther" }) do
     if settings[key] == DEFAULTS[key] then settings[key] = {} end
   end
+  migrateLethalKeys()
   ns.settings = settings
 end
 
@@ -191,8 +230,8 @@ local BAR_PREFIXES = {
 }
 
 local buttons, seenButton = {}, {}
-local gamepadButtons, euiButtons, labButtons, sourceSlots = {}, {}, {}, {}
-local labHooked, labOwner, gamepadHosts = {}, {}, {}
+local gamepadButtons, euiButtons, labButtons, autoBarButtons, sourceSlots = {}, {}, {}, {}, {}
+local labHooked, labOwner, gamepadHosts, autoBarHooked = {}, {}, {}, {}
 local scheduleRescan
 
 if type(BIT.Plate) == "table" and type(BIT.Plate.OnActionButtonSourcesChanged) == "function" then
@@ -297,6 +336,51 @@ local function collectButtons()
       if type(host.HookScript) == "function" then pcall(host.HookScript, host, "OnShow", function() scheduleRescan() end) end
     end
   end
+  -- AutoBar: anchor and popup buttons that hold spells or spell macros.
+  local ab = _G.AutoBar
+  if type(ab) == "table" then
+    local function addAutoBarFrame(f)
+      if type(f) ~= "table" then return end
+      if type(f.IsForbidden) == "function" then
+        local okF, forb = pcall(f.IsForbidden, f)
+        if okF and forb then return end
+      end
+      if type(f.GetAttribute) ~= "function" then return end
+      autoBarButtons[f] = true
+      addButton(f)
+    end
+    local function addAutoBarBtn(btn)
+      if type(btn) ~= "table" then return end
+      local f = rawget(btn, "frame")
+      addAutoBarFrame(f)
+      local header = type(f) == "table" and rawget(f, "popupHeader") or nil
+      local popups = type(header) == "table" and rawget(header, "popupButtonList") or nil
+      if type(popups) == "table" then
+        for _, popup in pairs(popups) do
+          if type(popup) == "table" then addAutoBarFrame(rawget(popup, "frame")) end
+        end
+      end
+    end
+    if type(ab.buttonList) == "table" then
+      for _, btn in pairs(ab.buttonList) do addAutoBarBtn(btn) end
+    end
+    if type(ab.barList) == "table" then
+      for _, bar in pairs(ab.barList) do
+        if type(bar) == "table" and type(bar.buttonList) == "table" then
+          for _, btn in pairs(bar.buttonList) do addAutoBarBtn(btn) end
+        end
+      end
+    end
+    if type(hooksecurefunc) == "function" then
+      local function rescanSoon() if scheduleRescan then scheduleRescan() end end
+      local abBtn = _G.AutoBarButton
+      if type(abBtn) == "table" and not autoBarHooked[abBtn] then
+        autoBarHooked[abBtn] = true
+        if type(abBtn.SetupButton) == "function" then pcall(hooksecurefunc, abBtn, "SetupButton", rescanSoon) end
+        if type(abBtn.SetupPopups) == "function" then pcall(hooksecurefunc, abBtn, "SetupPopups", rescanSoon) end
+      end
+    end
+  end
 end
 
 -- ClassicConsoleGamepadUI hides Blizzard's bars and draws its own slots (children of ClassicConsoleGamepadUIBar), each
@@ -351,6 +435,74 @@ local function labSpell(button)
   return nil
 end
 
+local function autoBarSpell(button)
+  local ab = _G.AutoBar
+  if type(ab) == "table" and ab.moveButtonsMode == true then return nil end
+  if type(button.GetAttribute) ~= "function" then return nil end
+  local function readAttr(key)
+    local ok, v = pcall(button.GetAttribute, button, key)
+    if ok and not isSecret(v) then return v end
+    return nil
+  end
+  local kind = readAttr("type") or readAttr("type1")
+  if type(kind) ~= "string" or kind == "" then return nil end
+  if readAttr("itemId") == nil and readAttr("AutoBarGUID") == nil and readAttr("macroId") == nil and kind ~= "action" then
+    return nil
+  end
+  if kind == "action" then
+    local slot = tonumber(readAttr("action") or readAttr("action1"))
+    if slot and slot > 0 then return spellOnSlot(slot) end
+    return nil
+  end
+  local function resolveSpell(v)
+    if type(v) == "number" and v > 0 then return v end
+    if type(v) == "string" and v ~= "" then
+      local num = tonumber(v)
+      if num and num > 0 then return num end
+      if type(C_Spell) == "table" then
+        if type(C_Spell.GetSpellInfo) == "function" then
+          local ok, info = pcall(C_Spell.GetSpellInfo, v)
+          if ok and not isSecret(info) and type(info) == "table"
+            and not isSecret(info.spellID) and type(info.spellID) == "number" and info.spellID > 0 then
+            return info.spellID
+          end
+        end
+        if type(C_Spell.GetSpellIDForSpellIdentifier) == "function" then
+          local ok, id = pcall(C_Spell.GetSpellIDForSpellIdentifier, v)
+          if ok and not isSecret(id) and type(id) == "number" and id > 0 then return id end
+        end
+      end
+      if type(GetSpellInfo) == "function" then
+        local ok, _, _, _, _, _, _, id = pcall(GetSpellInfo, v)
+        if ok and not isSecret(id) and type(id) == "number" and id > 0 then return id end
+      end
+    end
+    local link = readAttr("itemLink")
+    if type(link) == "string" then
+      local id = tonumber(link:match("spell:(%d+)"))
+      if id and id > 0 then return id end
+    end
+    return nil
+  end
+  if kind == "spell" then
+    return resolveSpell(readAttr("spell") or readAttr("spell1"))
+  elseif kind == "macro" then
+    local macro = readAttr("macro")
+    if macro ~= nil and type(GetMacroSpell) == "function" then
+      local okm, id = pcall(GetMacroSpell, macro)
+      if okm and not isSecret(id) and type(id) == "number" and id > 0 then return id end
+    end
+    local link = readAttr("itemLink")
+    if type(link) == "string" then
+      local id = tonumber(link:match("spell:(%d+)"))
+      if id and id > 0 then return id end
+    end
+    local target = readAttr("macro_action")
+    if type(target) == "string" and target ~= "" then return resolveSpell(target) end
+  end
+  return nil
+end
+
 local function buttonSpell(button)
   if gamepadButtons[button] then
     local ok, value = pcall(button.CalculateAction, button)
@@ -367,6 +519,8 @@ local function buttonSpell(button)
     return nil
   elseif labButtons[button] then
     return labSpell(button)
+  elseif autoBarButtons[button] then
+    return autoBarSpell(button)
   end
   return spellOnSlot(slotOf(button))
 end
@@ -656,8 +810,6 @@ local function buildLethalNames()
   end
 end
 
-local otherKeys = {} -- client name -> "~name", made once
-
 local function lethalKey(spellID)
   if ns.LethalSkipId[spellID] then return nil end
   local rec = ns.LethalById[spellID]
@@ -668,8 +820,13 @@ local function lethalKey(spellID)
   local hit = lethalNames[name]
   if hit == "skip" then return nil end
   if hit then return hit.name end
-  local key = otherKeys[name]
-  if not key then key = "~" .. name; otherKeys[name] = key end
+  local key = "~" .. tostring(spellID)
+  -- a switch saved under the old name key ("~Aimed Shot") follows the spell when it is seen on a bar
+  if settings then
+    local legacy = "~" .. name
+    moveKey(settings.lethalOff, legacy, key)
+    moveKey(settings.lethalOther, legacy, key)
+  end
   return key
 end
 ns.LethalKey = lethalKey
@@ -1200,7 +1357,13 @@ scheduleRescan = function() dirtyScan, collectDue = true, true end
 local EVENTS = {
   "PLAYER_ENTERING_WORLD", "ACTIONBAR_SLOT_CHANGED", "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
   "UPDATE_SHAPESHIFT_FORM", "UPDATE_OVERRIDE_ACTIONBAR", "SPELLS_CHANGED", "PLAYER_TALENT_UPDATE",
-  "ACTIVE_TALENT_GROUP_CHANGED", "UPDATE_BINDINGS",
+  "ACTIVE_TALENT_GROUP_CHANGED", "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "UPDATE_BINDINGS",
+}
+-- Gear, talents and new spells can change CastPrediction's damage prices: the cached prices are dropped
+-- so the next scan asks for fresh ones instead of keeping the old ones for up to PRICE_TTL seconds.
+local PRICE_EVENTS = {
+  SPELLS_CHANGED = true, PLAYER_TALENT_UPDATE = true, ACTIVE_TALENT_GROUP_CHANGED = true,
+  PLAYER_EQUIPMENT_CHANGED = true, PLAYER_LEVEL_UP = true,
 }
 local UPDATE_EVENTS = {
   "PLAYER_TARGET_CHANGED", "ACTIONBAR_UPDATE_USABLE", "SPELL_UPDATE_USABLE", "PLAYER_REGEN_ENABLED",
@@ -1257,6 +1420,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
   if event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
     targetStamp = targetStamp + 1
   end
+  if PRICE_EVENTS[event] and ns._pricesExpire then ns._pricesExpire() end
   for _, e in ipairs(EVENTS) do
     if event == e then dirtyScan, collectDue = true, true return end
   end

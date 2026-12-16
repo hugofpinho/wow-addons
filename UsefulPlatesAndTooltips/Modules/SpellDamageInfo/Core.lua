@@ -15,6 +15,7 @@ local L, Parser, Estimate, Format = ns.L, ns.Parser, ns.Estimate, ns.Format
 
 local DEFAULTS = {
   estimate = true, button = "total", tooltip = true,
+  showEfficiency = true, -- tooltip line: damage/healing/absorb per point of the spell's resource cost (higher is better)
   reduction = true,     -- show by how much a debuff lowers the enemy's damage, in red
   size = 100,           -- button number size in percent of the default (SIZE_MIN..SIZE_MAX)
   position = "bottom",  -- where the number sits on the button: bottom, center or top
@@ -34,10 +35,10 @@ local DEFAULTS = {
 }
 -- The kinds of number that can be switched off (filterView), and every on/off setting (validSetting, loadSettings).
 local SHOW_KEYS = { "showDamage", "showDot", "showHeal", "showHot", "showMana", "showAbsorb" }
-local BOOLEAN_KEYS = { estimate = true, tooltip = true, reduction = true, weapon = true, talents = true, useHistory = true,
-  skipUtilityBars = true, showDamage = true, showDot = true, showHeal = true, showHot = true, showMana = true,
-  showAbsorb = true }
-local BUTTON_MODES = { total = true, direct = true, dps = true, off = true }
+local BOOLEAN_KEYS = { estimate = true, tooltip = true, showEfficiency = true, reduction = true, weapon = true,
+  talents = true, useHistory = true, skipUtilityBars = true, showDamage = true, showDot = true, showHeal = true,
+  showHot = true, showMana = true, showAbsorb = true }
+local BUTTON_MODES = { total = true, direct = true, dps = true, percost = true, off = true }
 local POSITIONS = { bottom = true, center = true, top = true }
 local SIDE_POSITIONS = { opposite = true, bottom = true, top = true }
 local SIZE_MIN, SIZE_MAX = 50, 200
@@ -211,6 +212,12 @@ local function getCastTime(spellID)
   end
   return nil
 end
+
+-- The spell's resource cost (Core/Init.lua's BIT.SpellCost, shared with CastPrediction's per-cost label).
+local function spellCost(spellID)
+  if type(BIT.SpellCost) == "function" then return BIT.SpellCost(spellID) end
+end
+ns.SpellCost = spellCost
 
 -- Retail's descriptions already hold the player's spell power and attack power in their
 -- numbers, so there the estimate and the weapon arithmetic would count them twice. Forever
@@ -1222,7 +1229,7 @@ ns._core = {
   getDescription = getDescription, getEntry = getEntry,
   itemUseSpell = itemUseSpell, itemUseText = itemUseText,
   parsedCache = parsedCache, percentHealView = percentHealView, poisonView = poisonView,
-  readBonus = readBonus, readWeapon = readWeapon,
+  readBonus = readBonus, readWeapon = readWeapon, spellCost = spellCost,
   requestItemLoad = requestItemLoad, requestLoad = requestLoad,
   spellName = spellName, textClock = textClock,
   getBonus = function() return bonus end,
@@ -1370,7 +1377,9 @@ local function slash(msg)
     local v = toggleArg(arg, db[showKey])
     if v == nil then say(L.BAD_ARG) return end
     db[showKey] = v
-  elseif cmd == "estimate" or cmd == "tooltip" or cmd == "reduction" or cmd == "weapon" then
+  elseif cmd == "estimate" or cmd == "tooltip" or cmd == "showEfficiency" or cmd == "efficiency"
+    or cmd == "reduction" or cmd == "weapon" then
+    if cmd == "efficiency" then cmd = "showEfficiency" end
     local v = toggleArg(arg, db[cmd])
     if v == nil then say(L.BAD_ARG) return end
     db[cmd] = v
@@ -1439,6 +1448,7 @@ local function loadSettings()
   if not BUTTON_MODES[db.button] then db.button = DEFAULTS.button end
   if type(db.estimate) ~= "boolean" then db.estimate = DEFAULTS.estimate end
   if type(db.tooltip) ~= "boolean" then db.tooltip = DEFAULTS.tooltip end
+  if type(db.showEfficiency) ~= "boolean" then db.showEfficiency = DEFAULTS.showEfficiency end
   if type(db.reduction) ~= "boolean" then db.reduction = DEFAULTS.reduction end
   if type(db.weapon) ~= "boolean" then db.weapon = DEFAULTS.weapon end
   if type(db.talents) ~= "boolean" then db.talents = DEFAULTS.talents end
@@ -1481,7 +1491,7 @@ end
 local frame = CreateFrame("Frame")
 
 local UPDATE_EVENTS = {
-  "ACTIONBAR_SLOT_CHANGED", "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
+  "PLAYER_ENTERING_WORLD", "ACTIONBAR_SLOT_CHANGED", "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
   "PLAYER_EQUIPMENT_CHANGED", "PLAYER_REGEN_ENABLED", "PET_BAR_UPDATE", "PET_BAR_UPDATE_USABLE",
   -- an item's data can arrive after its button was drawn (a consumable dragged onto a
   -- bar): paint the numbers again once it is here
@@ -1509,7 +1519,7 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
       ns.DecideLangsAtLoad()
       loadSettings()
       ns.InitInterfaceL(db.interfaceLang)
-    elseif arg1 == "Blizzard_GamepadActionBars" then
+    elseif arg1 == "Blizzard_GamepadActionBars" or arg1 == "AutoBar" then
       if ns._buttons then ns._buttons.markCollectDue() end
       ns.Refresh()
     end
@@ -1600,7 +1610,9 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     if event == "UPDATE_OVERRIDE_ACTIONBAR" or event == "UPDATE_VEHICLE_ACTIONBAR" then if ns._buttons then ns._buttons.collect() end end
     -- out of combat the target's speed can be read again, and bars that were put off until the fight ended exist
     if event == "PLAYER_REGEN_ENABLED" then readTargetSpeed(); if ns._buttons then ns._buttons.markCollectDue() end end
-    if event == "ACTIONBAR_PAGE_CHANGED" or event == "UPDATE_BONUS_ACTIONBAR" or event == "PET_BAR_UPDATE" then if ns._buttons then ns._buttons.markCollectDue() end end
+    if event == "PLAYER_ENTERING_WORLD" or event == "ACTIONBAR_PAGE_CHANGED" or event == "UPDATE_BONUS_ACTIONBAR" or event == "PET_BAR_UPDATE" then
+      if ns._buttons then ns._buttons.markCollectDue() end
+    end
     ns.Refresh()
   end
 end)
